@@ -13,7 +13,10 @@ sys.path.append(os.getcwd())
 
 from ace.ace import ACE
 from eval.finance.data_processor import DataProcessor
+from ace.utils import initialize_clients
 from playbook_utils import get_playbook_stats
+from playbook_to_book import convert_playbook_to_book
+from playbook_to_pdf import convert_playbook_to_pdf
 
 # Azure OpenAI Pricing
 PRICING = {
@@ -140,8 +143,9 @@ def main():
 
     # 4. Initialize ACE
     model = os.getenv("DEFAULT_AZURE_OPENAI_DEPLOYMENT", "gpt-5-mini")
+    API_PROVIDER = "azure"
     ace = ACE(
-        api_provider="azure",
+        api_provider=API_PROVIDER,
         generator_model=model,
         reflector_model=model,
         curator_model=model,
@@ -231,6 +235,39 @@ def main():
     print(f"Executed: {executed}")
     print(f"Final Cost: ${calculate_current_cost(detailed_log_dir):.4f}")
     print(f"Playbook saved to: {Path(BATCH_LOG_DIR) / 'final_playbook.txt'}")
+
+    # --- CONVERT TO BOOK & PDF ---
+    print("\nDrafting the ACE Playbook Book and PDF...")
+    try:
+        if ace.playbook:
+            # 1. Initialize clients for book/pdf conversion if not already
+            # This is a placeholder, assuming ace.generator_client and ace.generator.model are already available
+            generator_client = ace.generator_client
+            generator_model = ace.generator.model
+            api_provider = API_PROVIDER
+
+            # 2. CREATE BOOK FORMAT
+            book_content = convert_playbook_to_book(ace.playbook, generator_client, generator_model, api_provider)
+            book_path = Path(BATCH_LOG_DIR) / "final_playbook_book.md"
+            with open(book_path, "w", encoding='utf-8') as f:
+                f.write(book_content)
+            print(f"📖 Playbook Book saved to: {book_path}")
+
+            # 3. CREATE PDF FORMAT
+            try:
+                pdf_path = Path(BATCH_LOG_DIR) / "final_playbook.pdf"
+                convert_playbook_to_pdf(str(book_path), str(pdf_path))
+                print(f"📄 Playbook PDF saved to: {pdf_path}")
+            except Exception as e:
+                print(f"❌ Failed to generate PDF: {e}")
+                import traceback
+                traceback.print_exc()
+        else:
+            print("⚠️ Playbook is empty, skipping book and PDF conversion.")
+    except Exception as e:
+        print(f"❌ Failed to convert playbook to book/pdf: {e}")
+        import traceback
+        traceback.print_exc()
 
 if __name__ == "__main__":
     main()
