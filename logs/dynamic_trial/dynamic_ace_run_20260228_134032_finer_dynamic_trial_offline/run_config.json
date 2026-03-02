@@ -1,0 +1,20 @@
+{
+  "task_name": "finer_dynamic_trial",
+  "mode": "offline",
+  "engine": "DynamicPlaybook (Multi-tier Memory)",
+  "generator_model": "gpt-5-mini",
+  "reflector_model": "gpt-5-mini",
+  "curator_model": "gpt-5-mini",
+  "config": {
+    "task_name": "finer_dynamic_trial",
+    "num_epochs": 1,
+    "max_num_rounds": 1,
+    "curator_frequency": 1,
+    "eval_steps": 5,
+    "save_steps": 5,
+    "json_mode": false,
+    "no_ground_truth": false,
+    "save_dir": "logs/dynamic_trial",
+    "test_workers": 1
+  }
+}

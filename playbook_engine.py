@@ -285,7 +285,7 @@ class DynamicPlaybook:
             op_type = op.get("type", "").upper()
             if op_type == "ADD":
                 section = op.get("section", "others")
-                section_key = section.lower().replace(" ", "_").replace("&", "and")
+                section_key = section.lower().replace(" ", "_").replace("&", "and").replace("-", "_")
                 content = op.get("content", "")
                 if content:
                     self.add_rule(section_key, content)
@@ -445,7 +445,7 @@ class DynamicPlaybook:
             if stripped.startswith("##"):
                 # Section header
                 header = stripped[2:].strip()
-                current_section = header.lower().replace(" ", "_").replace("&", "and")
+                current_section = header.lower().replace(" ", "_").replace("&", "and").replace("-", "_")
                 continue
             parsed = parse_playbook_line(stripped)
             if parsed:
