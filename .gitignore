@@ -4,3 +4,11 @@
 __pycache__/
 */__pycache__/
 results/
+logs/
+playbook_db*
+prediction_data.txt
+analyze_data.py
+rag_demo*.py
+demo_*.txt
+db_contents.txt
+tmp_test_db/

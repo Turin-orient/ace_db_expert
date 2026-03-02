@@ -13,7 +13,7 @@ sys.path.append(os.getcwd())
 
 from ace.ace import ACE
 from eval.finance.data_processor import DataProcessor
-from ace.utils import initialize_clients
+from utils import initialize_clients
 from playbook_utils import get_playbook_stats
 from playbook_to_book import convert_playbook_to_book
 from playbook_to_pdf import convert_playbook_to_pdf
@@ -92,7 +92,7 @@ def main():
     # Dataset
     DATA_FILE = "eval/finance/data/finer_train_batched_1000_samples.jsonl"
     # Log Directory (Persistent)
-    BATCH_LOG_DIR = "logs/phase3_batch_run"
+    BATCH_LOG_DIR = "logs/phase4_batch_run"
     
     print("\n" + "="*80)
     print("🚀 ACE SMART BATCH RUNNER")
@@ -119,7 +119,7 @@ def main():
     TARGET_BATCH_SIZE = 50
     # Also skip the ones used in previous demo? (Indices 0-4 and 5-7 were used).
     # Let's start fresh from index 10 to be safe.
-    START_IDX = 60
+    START_IDX = 0
     batch_samples = processed_data[START_IDX : START_IDX + TARGET_BATCH_SIZE]
     
     # Truncate context for safety
@@ -141,6 +141,15 @@ def main():
             initial_playbook = f.read()
         print(f"✅ Loaded evolved playbook ({len(initial_playbook)} chars)")
 
+    # Use a fresh timestamped directory for ChromaDB each run
+    # (On Windows, deleting an open ChromaDB dir throws PermissionError)
+    import shutil
+    from playbook_store import PlaybookStore
+    run_ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    playbook_db_dir = f"./playbook_db_{run_ts}"
+    print(f"[PlaybookStore] Using fresh DB at {playbook_db_dir}")
+    store = PlaybookStore(persist_dir=playbook_db_dir)
+
     # 4. Initialize ACE
     model = os.getenv("DEFAULT_AZURE_OPENAI_DEPLOYMENT", "gpt-5-mini")
     API_PROVIDER = "azure"
@@ -150,7 +159,10 @@ def main():
         reflector_model=model,
         curator_model=model,
         max_tokens=6000, # Increased context
-        initial_playbook=initial_playbook
+        initial_playbook=initial_playbook,
+        use_rag=True,       # ✅ Enable RAG-based retrieval
+        rag_top_k=7,        # Retrieve 7 most relevant rules per generation
+        playbook_store=store # Pass the pre-created store with correct path
     )
     
     # 5. Initialize Token Bucket

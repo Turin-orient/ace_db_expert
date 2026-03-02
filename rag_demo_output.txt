@@ -1,0 +1,17 @@
+﻿======================================================================
+python : Traceback (most recent call last):
+At line:1 char:1
++ python rag_demo.py 2>&1 | Out-File -FilePath "c:\Intern_Docs\ace-dyna ...
++ ~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Traceback (most recent call last)::String) [], RemoteExce 
+   ption
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+  File "C:\Intern_Docs\ace-dynamic-playbook\rag_demo.py", line 39, in <module>
+    print("\U0001f50d ACE FRAMEWORK � RAG RETRIEVAL DEMO")
+  File "C:\Users\sang.nguyenanh\AppData\Local\Programs\Python\Python312\Lib\encodings\cp1252.py", line 
+19, in encode
+    return codecs.charmap_encode(input,self.errors,encoding_table)[0]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+UnicodeEncodeError: 'charmap' codec can't encode character '\U0001f50d' in position 0: character maps 
+to <undefined>

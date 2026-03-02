@@ -19,6 +19,13 @@ from playbook_utils import *
 from logger import *
 from utils import *
 
+# Optional PlaybookStore for RAG-based context management
+try:
+    from playbook_store import PlaybookStore
+    PLAYBOOK_STORE_AVAILABLE = True
+except ImportError:
+    PLAYBOOK_STORE_AVAILABLE = False
+
 
 class ACE:
     """
@@ -40,7 +47,10 @@ class ACE:
         max_tokens: int = 4096,
         initial_playbook: Optional[str] = None,
         use_bulletpoint_analyzer: bool = False,
-        bulletpoint_analyzer_threshold: float = 0.90
+        bulletpoint_analyzer_threshold: float = 0.90,
+        playbook_store=None,          # NEW: optional PlaybookStore instance
+        use_rag: bool = True,         # NEW: enable RAG-based retrieval
+        rag_top_k: int = 7            # NEW: number of rules to retrieve
     ):
         """
         Initialize the ACE system.
@@ -92,6 +102,23 @@ class ACE:
         self.best_playbook = self.playbook
         # Track global bullet ID
         self.next_global_id = 1
+        
+        # RAG / PlaybookStore configuration
+        self.use_rag = use_rag and PLAYBOOK_STORE_AVAILABLE
+        self.rag_top_k = rag_top_k
+        if playbook_store is not None:
+            self.playbook_store = playbook_store
+            print(f"[ACE] Using provided PlaybookStore ({self.playbook_store.total_rules()} rules)")
+        elif self.use_rag:
+            self.playbook_store = PlaybookStore(persist_dir="./playbook_db")
+            # Migrate existing flat-text playbook into the vector store
+            if self.playbook.strip():
+                print("[ACE] Migrating flat-text playbook → PlaybookStore...")
+                self.playbook_store.load_from_flat_text(self.playbook)
+            print(f"[ACE] RAG mode enabled — {self.playbook_store.total_rules()} rules indexed")
+        else:
+            self.playbook_store = None
+            print("[ACE] Flat-text mode (RAG disabled)")
     
     def _initialize_empty_playbook(self) -> str:
         """Initialize an empty playbook with standard sections."""
@@ -470,7 +497,9 @@ class ACE:
             reflection="(empty)",
             use_json_mode=use_json_mode,
             call_id=f"{step_id}_gen_initial",
-            log_dir=log_dir
+            log_dir=log_dir,
+            playbook_store=self.playbook_store,
+            top_k=self.rag_top_k
         )
         
         # Extract answer and check correctness
@@ -485,12 +514,13 @@ class ACE:
                        playbook=self.playbook, is_correct=is_correct)
         
         # Track pre-train result
+        playbook_size = self.playbook_store.total_rules() if self.playbook_store else len(self.playbook)
         tracking_dict = {
             "pre_train_result": {
                 "final_answer": final_answer,
                 "is_correct": is_correct,
                 "playbook_num_tokens": count_tokens(self.playbook),
-                "playbook_length": len(self.playbook)
+                "playbook_length": playbook_size
             }
         }
         
@@ -535,7 +565,9 @@ class ACE:
                     reflection=reflection_content,
                     use_json_mode=use_json_mode,
                     call_id=f"{step_id}_post_reflect_round_{round_num}",
-                    log_dir=log_dir
+                    log_dir=log_dir,
+                    playbook_store=self.playbook_store,
+                    top_k=self.rag_top_k
                 )
                 
                 final_answer = extract_answer(gen_response)
@@ -594,7 +626,8 @@ class ACE:
                 use_json_mode=use_json_mode,
                 call_id=step_id,
                 log_dir=log_dir,
-                next_global_id=self.next_global_id
+                next_global_id=self.next_global_id,
+                playbook_store=self.playbook_store
             )
             
             # Run bulletpoint analyzer if enabled
@@ -614,7 +647,9 @@ class ACE:
             reflection="(empty)",
             use_json_mode=use_json_mode,
             call_id=f"{step_id}_post_curate",
-            log_dir=log_dir
+            log_dir=log_dir,
+            playbook_store=self.playbook_store,
+            top_k=self.rag_top_k
         )
         
         final_answer = extract_answer(gen_response)

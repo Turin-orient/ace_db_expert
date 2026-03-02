@@ -50,7 +50,8 @@ class Curator:
         use_json_mode: bool = False,
         call_id: str = "curate",
         log_dir: Optional[str] = None,
-        next_global_id: int = 1
+        next_global_id: int = 1,
+        playbook_store=None  # Optional PlaybookStore for vector-backed ops
     ) -> Tuple[str, int, List[Dict[str, Any]], Dict[str, Any]]:
         """
         Curate the playbook based on reflection feedback.
@@ -138,9 +139,9 @@ class Curator:
                 except Exception as e:
                     print(f"Warning: Failed to log curator operation diff: {e}")
             
-            # Apply operations to playbook
+            # Apply operations to playbook (delegates to PlaybookStore if available)
             updated_playbook, next_global_id = apply_curator_operations(
-                current_playbook, operations, next_global_id
+                current_playbook, operations, next_global_id, playbook_store=playbook_store
             )
             
             # Log Playbook diff for audit trail
@@ -234,8 +235,7 @@ class Curator:
             
             op_type = op["type"]
             
-            # Currently only ADD operations are fully supported
-            # Note: You can add support for UPDATE, MERGE, DELETE operations here
+            # ADD, DELETE, MERGE, UPDATE are all supported via PlaybookStore
             if op_type not in ["ADD", "UPDATE", "MERGE", "DELETE", "CREATE_META"]:
                 print(f"Warning: Operation type '{op_type}' may not be fully supported")
             

@@ -93,16 +93,58 @@ def update_bullet_counts(playbook_text, bullet_tags):
     return '\n'.join(updated_lines)
 
 
-def apply_curator_operations(playbook_text, operations, next_id):
+def apply_curator_operations(playbook_text, operations, next_id, playbook_store=None):
     """
-    Apply curator operations to playbook
+    Apply curator operations to playbook.
     
-    TODO: Future Operations (not implemented yet)
-    - UPDATE: Rewrite existing bullets to be more accurate or comprehensive
-    - MERGE: Combine related bullets into stronger ones  
-    - CREATE_META: Add high-level strategy sections
-    - DELETE: Remove outdated or incorrect bullets (if needed)
+    When `playbook_store` (PlaybookStore) is provided, routes all operations
+    through the vector store (DELETE, MERGE, UPDATE, ADD).
+    Falls back to flat-text ADD-only mode when `playbook_store` is None.
     """
+    # ── VECTOR STORE MODE ─────────────────────────────────────────────────────
+    if playbook_store is not None:
+        for op in operations:
+            op_type = op.get("type", "UNKNOWN")
+
+            if op_type == "ADD":
+                section = op.get("section", "others")
+                content = op.get("content", "")
+                if content:
+                    playbook_store.add(section=section, content=content)
+
+            elif op_type == "DELETE":
+                rule_id = op.get("rule_id", "")
+                section = op.get("section", "others")
+                reason = op.get("reason", "")
+                if rule_id:
+                    print(f"  [DELETE] {rule_id} ({section}) — {reason}")
+                    playbook_store.delete(rule_id=rule_id, section=section)
+
+            elif op_type == "MERGE":
+                rule_ids = op.get("rule_ids", [])
+                merged_content = op.get("merged_content", "")
+                section = op.get("section", "others")
+                reason = op.get("reason", "")
+                if rule_ids and merged_content:
+                    print(f"  [MERGE] {rule_ids} → new rule ({section}) — {reason}")
+                    playbook_store.merge(rule_ids_to_remove=rule_ids, merged_content=merged_content, section=section)
+
+            elif op_type == "UPDATE":
+                rule_id = op.get("rule_id", "")
+                new_content = op.get("new_content", "")
+                section = op.get("section", "others")
+                reason = op.get("reason", "")
+                if rule_id and new_content:
+                    print(f"  [UPDATE] {rule_id} ({section}) — {reason}")
+                    playbook_store.update(rule_id=rule_id, new_content=new_content, section=section)
+
+            else:
+                print(f"  [SKIP] Unknown operation type: {op_type}")
+
+        # Return a summary text instead of full playbook (store is source of truth)
+        return playbook_store.get_toc(), playbook_store._next_id_counter
+
+    # ── LEGACY FLAT-TEXT MODE (ADD only) ──────────────────────────────────────
     lines = playbook_text.strip().split('\n')
     
     # Build section map
@@ -121,24 +163,11 @@ def apply_curator_operations(playbook_text, operations, next_id):
         elif line.strip():
             sections[current_section].append((i, line))
     
-    # Process operations
+    # Process operations (ADD only in flat mode)
     bullets_to_add = []
     
     for op in operations:
         op_type = op['type']
-        
-        # TODO: Future operation types (not implemented yet)
-        # elif op_type == 'UPDATE':
-        #     bullet_id = op.get('bullet_id', '')
-                    #     new_content = op.get('content', '')
-            #     bullets_to_update[bullet_id] = new_content
-        # elif op_type == 'MERGE':
-        #     source_ids = op.get('source_ids', [])
-        #     bullets_to_delete.update(source_ids)
-        #     # Add merged bullet logic here
-        # elif op_type == 'CREATE_META':
-        #     section_name = op.get('section_name', 'META_STRATEGIES')
-        #     # Add meta section creation logic here
         
         if op_type == 'ADD':
             # Normalize section name from operation
@@ -159,9 +188,10 @@ def apply_curator_operations(playbook_text, operations, next_id):
             new_line = format_playbook_line(new_id, 0, 0, content)
             bullets_to_add.append((section, new_line))
             print(f"  Added bullet {new_id} to section {section}")
-            
 
-    
+        elif op_type in ('DELETE', 'MERGE', 'UPDATE'):
+            print(f"  [SKIP] {op_type} not supported in flat-text mode — upgrade to PlaybookStore")
+
     # Rebuild playbook
     new_lines = []
     for line in lines:
@@ -214,6 +244,7 @@ def apply_curator_operations(playbook_text, operations, next_id):
             final_lines.extend(others_bullets)
     
     return '\n'.join(final_lines), next_id
+
 
 def get_playbook_stats(playbook_text):
     """Generate statistics about the playbook"""
