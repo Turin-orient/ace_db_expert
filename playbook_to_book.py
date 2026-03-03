@@ -39,6 +39,7 @@ def convert_section_to_chapter(section_title, section_content_lines, client, mod
     You are an expert technical writer and editor. 
     Your task is to rewrite the following section of an "ACE Framework Playbook" into a well-structured book chapter.
     
+    BOOK TITLE: {book_title if 'book_title' in locals() else 'ACE Playbook'}
     SECTION TITLE: {section_title}
     
     RAW CONTENT (Bullet points):
@@ -77,14 +78,14 @@ def convert_section_to_chapter(section_title, section_content_lines, client, mod
         print(f"  ❌ Failed to convert '{section_title}': {e}. Returning raw bullets.")
         return f"### {section_title}\n\n(Conversion failed, raw content below)\n\n" + bullets_text
 
-def convert_playbook_to_book(playbook_text, client, model, api_provider):
+def convert_playbook_to_book(playbook_text, client, model, api_provider, title="The ACE Playbook: Strategies and Insights"):
     """
     Main function to convert the entire playbook into a Markdown book.
     """
     print("\n📚 STARTING PLAYBOOK TO BOOK CONVERSION...")
     sections = parse_playbook_sections(playbook_text)
     
-    book_content = ["# The ACE Playbook: Strategies and Insights", "", "## Table of Contents"]
+    book_content = [f"# {title}", "", "## Table of Contents"]
     
     chapters = []
     

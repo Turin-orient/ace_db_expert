@@ -91,6 +91,7 @@ def main():
     MAX_BUDGET = 5.00 
     # Dataset & Task Info
     DATASET_NAME = "finer"
+    TASK_DESCRIPTION = "Financial Entity Recognition (FINER)"
     PHASE_NAME = "phase5_codex_v2"
     DATA_FILE = f"eval/finance/data/{DATASET_NAME}_train_batched_1000_samples.jsonl"
     # Log Directory
@@ -262,7 +263,8 @@ def main():
             api_provider = API_PROVIDER
 
             # 2. CREATE BOOK FORMAT
-            book_content = convert_playbook_to_book(ace.playbook, generator_client, generator_model, api_provider)
+            book_title = f"ACE Playbook: {TASK_DESCRIPTION}"
+            book_content = convert_playbook_to_book(ace.playbook, generator_client, generator_model, api_provider, title=book_title)
             book_path = Path(BATCH_LOG_DIR) / f"{DATASET_NAME}_playbook.md"
             with open(book_path, "w", encoding='utf-8') as f:
                 f.write(book_content)
@@ -271,7 +273,11 @@ def main():
             # 3. CREATE PDF FORMAT
             try:
                 pdf_path = Path(BATCH_LOG_DIR) / f"{DATASET_NAME}_playbook.pdf"
-                convert_playbook_to_pdf(str(book_path), str(pdf_path))
+                convert_playbook_to_pdf(
+                    str(book_path), str(pdf_path),
+                    title=f"ACE Playbook: {TASK_DESCRIPTION}",
+                    subtitle=f"Strategies & Insights — {DATASET_NAME.upper()} Dataset"
+                )
                 print(f"📄 Playbook PDF saved to: {pdf_path}")
             except Exception as e:
                 print(f"❌ Failed to generate PDF: {e}")

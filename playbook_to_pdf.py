@@ -260,7 +260,7 @@ class BookmarkDocTemplate(SimpleDocTemplate):
                     self.notify('TOCEntry', (1, text, self.page, bm_key))
 
 
-def create_pdf_with_reportlab(markdown_path, output_path):
+def create_pdf_with_reportlab(markdown_path, output_path, title="The ACE Playbook", subtitle="Strategies, Insights, and Heuristics"):
     """Generates the raw PDF content using ReportLab."""
     
     with open(markdown_path, 'r', encoding='utf-8') as f:
@@ -319,9 +319,9 @@ def create_pdf_with_reportlab(markdown_path, output_path):
     
     # ── Title Page ────────────────────────────────────────────────────────
     elements.append(Spacer(1, 2 * inch))
-    elements.append(Paragraph("The ACE Playbook", styles['Title']))
+    elements.append(Paragraph(title, styles['Title']))
     elements.append(Spacer(1, 0.5 * inch))
-    elements.append(Paragraph("Strategies, Insights, and Heuristics", subtitle_style))
+    elements.append(Paragraph(subtitle, subtitle_style))
     elements.append(PageBreak())
 
     # ── Table of Contents (clickable, auto-generated) ────────────────────
@@ -381,12 +381,12 @@ def add_outlines_with_pypdf(pdf_path, bookmarks):
     with open(pdf_path, "wb") as f:
         writer.write(f)
 
-def convert_playbook_to_pdf(markdown_source, pdf_output):
+def convert_playbook_to_pdf(markdown_source, pdf_output, title="The ACE Playbook", subtitle="Strategies, Insights, and Heuristics"):
     print(f"\n📄 Converting Markdown to PDF: {markdown_source} -> {pdf_output}")
     
     try:
         # 1. Generate PDF with ReportLab and capture bookmark data
-        bookmarks = create_pdf_with_reportlab(markdown_source, pdf_output)
+        bookmarks = create_pdf_with_reportlab(markdown_source, pdf_output, title=title, subtitle=subtitle)
         print(f"   - Generated raw PDF with {len(bookmarks)} sections.")
         
         # 2. Add Sidebar Outlines with pypdf
