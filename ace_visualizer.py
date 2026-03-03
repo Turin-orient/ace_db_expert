@@ -8,9 +8,23 @@ import pandas as pd
 import numpy as np
 from pathlib import Path
 
-# --- CONFIG ---
-LOG_DIR = r"logs/phase4_batch_run/detailed_llm_logs"
-OUTPUT_IMAGE = "logs/phase4_batch_run/batch_metrics_visualization.png"
+# --- CONFIG: Auto-detect latest log directory ---
+def _find_latest_log_dir(base="logs"):
+    """Return the most recently modified logs/phase*/  directory."""
+    candidates = sorted(
+        [d for d in Path(base).iterdir() if d.is_dir()],
+        key=lambda d: d.stat().st_mtime,
+        reverse=True
+    )
+    if not candidates:
+        raise FileNotFoundError(f"No log directories found under {base}/")
+    return candidates[0]
+
+LATEST_LOG_ROOT = _find_latest_log_dir()
+LOG_DIR        = str(LATEST_LOG_ROOT / "detailed_llm_logs")
+OUTPUT_IMAGE   = str(LATEST_LOG_ROOT / "batch_metrics_visualization.png")
+USAGE_LOG_PATH = str(LATEST_LOG_ROOT / "usage_log.jsonl")
+print(f"[Visualizer] Reading from: {LATEST_LOG_ROOT}")
 
 # Pricing (Azure OpenAI)
 PRICING = {
@@ -24,109 +38,139 @@ PRICING_BATCH_RUNNER = {
     "output": 2.00 / 1_000_000
 }
 
+def _load_accuracy_from_responses(log_dir, data_file="eval/finance/data/finer_train_batched_1000_samples.jsonl"):
+    """
+    Compute accuracy by comparing generator LLM responses to FINER ground truth.
+    Returns dict: {sample_id (int) -> is_correct (bool)}
+    """
+    accuracy_map = {}
+
+    # Load ground truths from dataset
+    ground_truths = {}
+    if Path(data_file).exists():
+        with open(data_file, encoding='utf-8') as f:
+            for i, line in enumerate(f):
+                try:
+                    d = json.loads(line)
+                    ground_truths[i] = d.get('target', '')
+                except: pass
+
+    def norm(s):
+        return ','.join(sorted([t.strip() for t in s.split(',') if t.strip()]))
+
+    # Find generator initial logs and extract answers
+    pattern = os.path.join(log_dir, "generator_train_e_*_gen_initial*.json")
+    for fpath in glob.glob(pattern):
+        m = re.search(r's_(\d+)_gen_initial', os.path.basename(fpath))
+        if not m: continue
+        sid = int(m.group(1))
+        try:
+            with open(fpath, encoding='utf-8', errors='replace') as jf:
+                d = json.load(jf)
+            response = d.get('response', '')
+            # Extract answer (<answer> tags or last non-empty line)
+            ans_m = re.search(r'<answer>(.*?)</answer>', response, re.DOTALL | re.IGNORECASE)
+            if ans_m:
+                ans = ans_m.group(1).strip()
+            else:
+                lines = [l.strip() for l in response.strip().split('\n') if l.strip()]
+                ans = lines[-1] if lines else ''
+            gt = ground_truths.get(sid, '')
+            accuracy_map[sid] = (norm(ans) == norm(gt)) if gt else False
+        except Exception as e:
+            pass
+
+    print(f"[Visualizer] Computed accuracy for {len(accuracy_map)} samples from generator responses")
+    correct = sum(1 for v in accuracy_map.values() if v)
+    total = len(accuracy_map)
+    print(f"[Visualizer] Accuracy: {correct}/{total} = {100*correct/max(total,1):.1f}%")
+    return accuracy_map
+
+
 def parse_logs(log_dir):
-    data = []
-    
-    # Get all JSON files
+    """Parse LLM log files and compute accuracy from generator responses vs ground truth."""
+
+    # ── 1. Compute accuracy from generator responses vs FINER dataset ──────────
+    accuracy_map = _load_accuracy_from_responses(log_dir)
+
+    # ── 2. Group LLM log files by sample ID ───────────────────────────────────
     files = glob.glob(os.path.join(log_dir, "*.json"))
-    
-    # Group by Sample ID
-    # Pattern: {agent}_train_e_1_s_{sample_id}_{step}_...
     sample_groups = {}
-    
+
     for f in files:
         filename = os.path.basename(f)
         try:
-            # Extract Sample ID using regex
             match = re.search(r"s_(\d+)_", filename)
             if not match: continue
-            
             sample_id = int(match.group(1))
-            if sample_id not in sample_groups:
-                sample_groups[sample_id] = {
-                    "files": [], 
-                    "initial_correct": False, 
-                    "gen_initial_prompt_tokens": 0
-                }
-            
-            sample_groups[sample_id]["files"].append(f)
-            
-            # Check for Initial Correctness (Reflector log)
-            if "reflect_on_correct" in filename:
-                sample_groups[sample_id]["initial_correct"] = True
-                
-            # Capture Context Size (from Generator Initial)
+            g = sample_groups.setdefault(sample_id, {
+                "files": [], "gen_initial_prompt_tokens": 0,
+                "recovery_input": 0, "recovery_output": 0, "has_curation": False
+            })
+            g["files"].append(f)
+
             if "generator" in filename and "gen_initial" in filename:
-                with open(f, 'r', encoding='utf-8') as jf:
+                with open(f, encoding='utf-8', errors='replace') as jf:
                     jdata = json.load(jf)
-                    sample_groups[sample_id]["gen_initial_prompt_tokens"] = jdata.get("prompt_num_tokens", 0)
+                    g["gen_initial_prompt_tokens"] = jdata.get("prompt_num_tokens", 0)
 
-            # Capture Curator edits
             if "curator" in filename:
-                sample_groups[sample_id]["has_curation"] = True
+                g["has_curation"] = True
 
-            # Tracking recovery & adaptation costs
             if "reflect" in filename or "curator" in filename:
-                with open(f, 'r', encoding='utf-8') as jf:
+                with open(f, encoding='utf-8', errors='replace') as jf:
                     jdata = json.load(jf)
-                    sample_groups[sample_id]["recovery_input"] = sample_groups[sample_id].get("recovery_input", 0) + jdata.get("prompt_num_tokens", 0)
-                    sample_groups[sample_id]["recovery_output"] = sample_groups[sample_id].get("recovery_output", 0) + jdata.get("response_num_tokens", 0)
-
+                    g["recovery_input"]  += jdata.get("prompt_num_tokens", 0)
+                    g["recovery_output"] += jdata.get("response_num_tokens", 0)
 
         except Exception as e:
             print(f"Error parsing {filename}: {e}")
-            
-    # Calculate Metrics per Sample
+
+    # ── 3. Aggregate per-sample metrics ───────────────────────────────────────
     results = []
-    
     for sid, group in sorted(sample_groups.items()):
-        total_input = 0
-        total_output = 0
-        
+        total_input = total_output = 0
         for f in group["files"]:
             try:
-                with open(f, 'r', encoding='utf-8') as jf:
+                with open(f, encoding='utf-8', errors='replace') as jf:
                     jdata = json.load(jf)
-                    total_input += jdata.get("prompt_num_tokens", 0)
+                    total_input  += jdata.get("prompt_num_tokens", 0)
                     total_output += jdata.get("response_num_tokens", 0)
             except: pass
-            
-        cost = (total_input * PRICING_BATCH_RUNNER["input"]) + (total_output * PRICING_BATCH_RUNNER["output"])
-        
-        recovery_cost = (group.get("recovery_input", 0) * PRICING_BATCH_RUNNER["input"]) + (group.get("recovery_output", 0) * PRICING_BATCH_RUNNER["output"])
-        context_size = group.get("gen_initial_prompt_tokens", 0)
-        has_curation = group.get("has_curation", False)
-        
+
+        cost          = total_input  * PRICING_BATCH_RUNNER["input"]  + total_output * PRICING_BATCH_RUNNER["output"]
+        recovery_cost = group["recovery_input"] * PRICING_BATCH_RUNNER["input"] + group["recovery_output"] * PRICING_BATCH_RUNNER["output"]
+        is_correct    = accuracy_map.get(sid, False)
+
         results.append({
-            "Sample_ID": sid,
-            "Total_Input_Tokens": total_input,
+            "Sample_ID":           sid,
+            "Total_Input_Tokens":  total_input,
             "Total_Output_Tokens": total_output,
-            "Cost": cost,
-            "Initial_Accuracy": 1 if group.get("initial_correct") else 0,
-            "Context_Size": context_size,
-            "Recovery_Cost": recovery_cost,
-            "Has_Curation": 1 if has_curation else 0
+            "Cost":                cost,
+            "Initial_Accuracy":    1 if is_correct else 0,
+            "Context_Size":        group["gen_initial_prompt_tokens"],
+            "Recovery_Cost":       recovery_cost,
+            "Has_Curation":        1 if group["has_curation"] else 0,
         })
-        
+
     df = pd.DataFrame(results)
-    
-    # Calculate derived metrics
+
     if not df.empty:
-        # Playbook Size Efficiency: Validated Accuracy vs Playbook Size
-        df["Playbook_Size_Efficiency"] = df["Initial_Accuracy"].rolling(window=5, min_periods=1).mean() / df["Context_Size"].replace(0, np.nan)
-        
-        # Context Pollution Rate: Context growth when accuracy doesn't improve
-        df["Context_Delta"] = df["Context_Size"].diff().fillna(0)
-        df["Accuracy_Delta"] = df["Initial_Accuracy"].rolling(window=5, min_periods=1).mean().diff().fillna(0)
-        df["Context_Pollution_Flag"] = (df["Context_Delta"] > 0) & (df["Accuracy_Delta"] <= 0)
-        df["CPR"] = df["Context_Pollution_Flag"].rolling(window=5, min_periods=1).mean() # Rate of pollution events locally
-        
-        # Insight Acceptance Rate: cumulative sum of curations over failed samples
-        df["Cumulative_Fails"] = (1 - df["Initial_Accuracy"]).cumsum()
-        df["Cumulative_Curations"] = df["Has_Curation"].cumsum()
+        df["Playbook_Size_Efficiency"] = (
+            df["Initial_Accuracy"].rolling(5, min_periods=1).mean()
+            / df["Context_Size"].replace(0, np.nan)
+        )
+        df["Context_Delta"]         = df["Context_Size"].diff().fillna(0)
+        df["Accuracy_Delta"]        = df["Initial_Accuracy"].rolling(5, min_periods=1).mean().diff().fillna(0)
+        df["Context_Pollution_Flag"]= (df["Context_Delta"] > 0) & (df["Accuracy_Delta"] <= 0)
+        df["CPR"]                   = df["Context_Pollution_Flag"].rolling(5, min_periods=1).mean()
+        df["Cumulative_Fails"]      = (1 - df["Initial_Accuracy"]).cumsum()
+        df["Cumulative_Curations"]  = df["Has_Curation"].cumsum()
         df["Insight_Acceptance_Rate"] = df["Cumulative_Curations"] / df["Cumulative_Fails"].replace(0, np.nan)
-        
+
     return df
+
+
 
 
 def plot_metrics(df):
@@ -138,7 +182,11 @@ def plot_metrics(df):
     df["Accuracy_MA"] = df["Initial_Accuracy"].rolling(window=5, min_periods=1).mean()
     
     fig, axes = plt.subplots(3, 2, figsize=(15, 15))
-    fig.suptitle('ACE Batch Run Analysis (Phase 4)', fontsize=16)
+    phase_name = LATEST_LOG_ROOT.name
+    total = len(df)
+    correct = int(df['Initial_Accuracy'].sum())
+    acc_pct = 100 * correct / max(total, 1)
+    fig.suptitle(f'FinNER Codex v2 — {phase_name}  |  Accuracy: {correct}/{total} ({acc_pct:.1f}%)', fontsize=14)
     
     # 1. Context Growth & Playbook Size Efficiency
     ax1 = axes[0, 0]
@@ -222,5 +270,9 @@ def plot_metrics(df):
 if __name__ == "__main__":
     print("running...")
     df = parse_logs(LOG_DIR)
-    print(df.head())
+    print(df[["Sample_ID","Initial_Accuracy","Context_Size","Cost","CPR"]].to_string())
+    acc = df['Initial_Accuracy'].mean() * 100
+    print(f"\nOverall Accuracy : {acc:.1f}%")
+    print(f"Avg tokens/call  : {int(df['Context_Size'].mean())}")
+    print(f"Total cost       : ${df['Cost'].sum():.4f}")
     plot_metrics(df)
