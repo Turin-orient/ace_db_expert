@@ -211,6 +211,9 @@ def parse_markdown_to_flowables(markdown_text, styles):
         if stripped_line.startswith('# '):
             # H1 - Chapter
             text = stripped_line[2:]
+            text = text.replace("<", "&lt;").replace(">", "&gt;")
+            text = _highlight_content(text)
+            
             key = f"h1_{len(flowables)}"
             # Embed anchor in text for TOC linking
             anchor_text = f'<a name="{key}"/>{text}'
@@ -223,6 +226,9 @@ def parse_markdown_to_flowables(markdown_text, styles):
         elif stripped_line.startswith('## '):
             # H2 - Section
             text = stripped_line[3:]
+            text = text.replace("<", "&lt;").replace(">", "&gt;")
+            text = _highlight_content(text)
+            
             key = f"h2_{len(flowables)}"
             anchor_text = f'<a name="{key}"/>{text}'
             p = Paragraph(anchor_text, h2_style)
@@ -232,6 +238,9 @@ def parse_markdown_to_flowables(markdown_text, styles):
         elif stripped_line.startswith('### '):
             # H3 - Subsection
             text = stripped_line[4:]
+            text = text.replace("<", "&lt;").replace(">", "&gt;")
+            text = _highlight_content(text)
+            
             p = Paragraph(text, h3_style)
             flowables.append(p)
         elif stripped_line.startswith('---'):
