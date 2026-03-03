@@ -89,10 +89,12 @@ def main():
     RATE_LIMIT_TPM = 125000 
     # Budget Cap in USD
     MAX_BUDGET = 5.00 
-    # Dataset
-    DATA_FILE = "eval/finance/data/finer_train_batched_1000_samples.jsonl"
-    # Log Directory (Persistent)
-    BATCH_LOG_DIR = "logs/phase4_batch_run"
+    # Dataset & Task Info
+    DATASET_NAME = "finer"
+    PHASE_NAME = "phase5_codex_v2"
+    DATA_FILE = f"eval/finance/data/{DATASET_NAME}_train_batched_1000_samples.jsonl"
+    # Log Directory
+    BATCH_LOG_DIR = f"logs/{PHASE_NAME}_{DATASET_NAME}"
     
     print("\n" + "="*80)
     print("🚀 ACE SMART BATCH RUNNER")
@@ -108,26 +110,21 @@ def main():
     usage_log_path = os.path.join(BATCH_LOG_DIR, "usage_log.jsonl")
     
     # 2. Load Data
-    processor = DataProcessor(task_name="finer")
+    processor = DataProcessor(task_name=DATASET_NAME)
     raw_data = []
     with open(DATA_FILE, 'r', encoding='utf-8') as f:
         for line in f:
             raw_data.append(json.loads(line))
     
     processed_data = processor.process_task_data(raw_data)
-    # Filter: Take first 50 for now (User requested ~20-50 batch)
-    TARGET_BATCH_SIZE = 50
-    # Also skip the ones used in previous demo? (Indices 0-4 and 5-7 were used).
-    # Let's start fresh from index 10 to be safe.
+    # --- Run 20 samples for the FinNER Codex v2 pipeline test ---
+    TARGET_BATCH_SIZE = 20
     START_IDX = 0
     batch_samples = processed_data[START_IDX : START_IDX + TARGET_BATCH_SIZE]
     
-    # Truncate context for safety
-
-    for task in batch_samples:
-        if len(task['context']) > 2000:
-            task['context'] = task['context'][:2000] + "..."
-            
+    # ✅ Context handled by MECW guard in domain_router.prepare_context()
+    # No manual truncation needed — the router will trim if > l_max (16,000 chars)
+    
     print(f"✅ Training Target: {len(batch_samples)} samples (Indices {START_IDX}-{START_IDX+TARGET_BATCH_SIZE-1})")
 
     # 3. Load Initial Playbook
@@ -146,7 +143,7 @@ def main():
     import shutil
     from playbook_store import PlaybookStore
     run_ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    playbook_db_dir = f"./playbook_db_{run_ts}"
+    playbook_db_dir = f"./playbook_db_{DATASET_NAME}_{run_ts}"
     print(f"[PlaybookStore] Using fresh DB at {playbook_db_dir}")
     store = PlaybookStore(persist_dir=playbook_db_dir)
 
@@ -237,7 +234,7 @@ def main():
             executed += 1
             
             # Save Playbook Checkpoint
-            checkpoint_path = Path(BATCH_LOG_DIR) / "final_playbook.txt"
+            checkpoint_path = Path(BATCH_LOG_DIR) / f"{DATASET_NAME}_playbook.txt"
             with open(checkpoint_path, "w", encoding='utf-8') as f:
                 f.write(ace.playbook)
                 
@@ -252,7 +249,7 @@ def main():
     print(f"Skipped: {skipped}")
     print(f"Executed: {executed}")
     print(f"Final Cost: ${calculate_current_cost(detailed_log_dir):.4f}")
-    print(f"Playbook saved to: {Path(BATCH_LOG_DIR) / 'final_playbook.txt'}")
+    print(f"Playbook saved to: {Path(BATCH_LOG_DIR) / f'{DATASET_NAME}_playbook.txt'}")
 
     # --- CONVERT TO BOOK & PDF ---
     print("\nDrafting the ACE Playbook Book and PDF...")
@@ -266,14 +263,14 @@ def main():
 
             # 2. CREATE BOOK FORMAT
             book_content = convert_playbook_to_book(ace.playbook, generator_client, generator_model, api_provider)
-            book_path = Path(BATCH_LOG_DIR) / "final_playbook_book.md"
+            book_path = Path(BATCH_LOG_DIR) / f"{DATASET_NAME}_playbook.md"
             with open(book_path, "w", encoding='utf-8') as f:
                 f.write(book_content)
             print(f"📖 Playbook Book saved to: {book_path}")
 
             # 3. CREATE PDF FORMAT
             try:
-                pdf_path = Path(BATCH_LOG_DIR) / "final_playbook.pdf"
+                pdf_path = Path(BATCH_LOG_DIR) / f"{DATASET_NAME}_playbook.pdf"
                 convert_playbook_to_pdf(str(book_path), str(pdf_path))
                 print(f"📄 Playbook PDF saved to: {pdf_path}")
             except Exception as e:
