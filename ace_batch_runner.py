@@ -162,8 +162,14 @@ def main():
         initial_playbook=initial_playbook,
         use_rag=True,       # ✅ Enable RAG-based retrieval
         rag_top_k=7,        # Retrieve 7 most relevant rules per generation
-        playbook_store=store # Pass the pre-created store with correct path
+        playbook_store=store, # Pass the pre-created store with correct path
+        task_config={         # ✅ FinNER Codex v2 — Universal Sandwich Prompt
+            "q_tags": 4,          # FINER: always 4 GAAP tags per sample
+            "format": "csv",      # CSV: TAG1,TAG2,TAG3,TAG4
+            "l_max": 16000,       # MECW: FINER contexts avg 7,783 chars — all safe
+        }
     )
+
     
     # 5. Initialize Token Bucket
     bucket = TokenBucket(rate_per_minute=RATE_LIMIT_TPM, capacity=100000) # Bucket size smaller than 1 min rate

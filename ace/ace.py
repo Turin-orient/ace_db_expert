@@ -48,9 +48,10 @@ class ACE:
         initial_playbook: Optional[str] = None,
         use_bulletpoint_analyzer: bool = False,
         bulletpoint_analyzer_threshold: float = 0.90,
-        playbook_store=None,          # NEW: optional PlaybookStore instance
-        use_rag: bool = True,         # NEW: enable RAG-based retrieval
-        rag_top_k: int = 7            # NEW: number of rules to retrieve
+        playbook_store=None,          # optional PlaybookStore instance
+        use_rag: bool = True,         # enable RAG-based retrieval
+        rag_top_k: int = 7,           # number of rules to retrieve per chapter
+        task_config: Optional[Dict] = None  # FinNER Codex v2: {q_tags, format, l_max}
     ):
         """
         Initialize the ACE system.
@@ -103,6 +104,10 @@ class ACE:
         # Track global bullet ID
         self.next_global_id = 1
         
+        # FinNER Codex v2: Universal Sandwich Prompt config
+        # Default matches FINER dataset: 4 tags, csv format, 16K char threshold
+        self.task_config = task_config or {"q_tags": 4, "format": "csv", "l_max": 16000}
+
         # RAG / PlaybookStore configuration
         self.use_rag = use_rag and PLAYBOOK_STORE_AVAILABLE
         self.rag_top_k = rag_top_k
@@ -118,6 +123,7 @@ class ACE:
             print(f"[ACE] RAG mode enabled — {self.playbook_store.total_rules()} rules indexed")
         else:
             self.playbook_store = None
+
             print("[ACE] Flat-text mode (RAG disabled)")
     
     def _initialize_empty_playbook(self) -> str:
@@ -498,8 +504,9 @@ class ACE:
             use_json_mode=use_json_mode,
             call_id=f"{step_id}_gen_initial",
             log_dir=log_dir,
-            playbook_store=self.playbook_store,
-            top_k=self.rag_top_k
+            playbook_store=self.playbook_store if self.use_rag else None,
+            top_k=self.rag_top_k,
+            task_config=self.task_config  # FinNER Codex v2
         )
         
         # Extract answer and check correctness

@@ -1,28 +1,21 @@
 """
 ==============================================================================
-domain_router.py — FINER Domain Router
+domain_router.py — FinNER Codex v2: Domain Router + Early Exit
 ==============================================================================
 
-Keyword-based chapter routing for FinNER Codex.
-Routes a financial text to the relevant chapters BEFORE retrieval,
-so only semantically appropriate rules are searched.
+Two responsibilities:
+1. TOPIC ROUTING  — keyword-based chapter routing (~0ms, no LLM)
+2. EARLY EXIT     — regex fast-path for top-16 common tags
+3. MECW GUARD     — context length classification
 
-NO LLM call — pure keyword matching, ~0ms latency.
-
-Chapters:
-  chapter_1_debt   — Debt & Credit Instruments (~55% of FINER data)
-  chapter_2_equity — Equity & Share-based Compensation (~20%)
-  chapter_3_ma     — M&A & Acquisitions (~10%)
-  chapter_4_tax    — Tax & Reconciliation (~8%)
-  chapter_5_ops    — Operating & Other (~7%)
-  chapter_6_rare   — Rare GAAP tags (<=5 appearances in FINER)
+All logic is deterministic and requires no LLM call.
 """
 
 import re
-from typing import List
+from typing import List, Dict, Optional
+from dataclasses import dataclass, field
 
-# ─── Chapter definitions ──────────────────────────────────────────────────────
-
+# ─── Chapter layout (FINER domain-based) ─────────────────────────────────────
 ALL_CHAPTERS = [
     "chapter_1_debt",
     "chapter_2_equity",
@@ -32,8 +25,7 @@ ALL_CHAPTERS = [
     "chapter_6_rare",
 ]
 
-# Keyword sets per chapter (lowercase)
-CHAPTER_KEYWORDS = {
+CHAPTER_KEYWORDS: Dict[str, List[str]] = {
     "chapter_1_debt": [
         "loan", "loans", "debt", "debts", "credit facility", "revolving",
         "principal", "maturity", "indenture", "libor", "sofr", "borrowing",
@@ -57,7 +49,7 @@ CHAPTER_KEYWORDS = {
     "chapter_3_ma": [
         "acquired", "acquisition", "acquisitions", "consideration",
         "goodwill", "merger", "mergers", "business combination",
-        "purchase price", "purchase consideration", "fair value of",
+        "purchase price", "purchase consideration",
         "identifiable assets", "assumed liabilities", "contingent",
         "intangible assets acquired", "equity interests issued",
         "cash paid", "cash consideration",
@@ -72,14 +64,13 @@ CHAPTER_KEYWORDS = {
         "operating lease", "right-of-use", "lease term", "rent expense",
         "restructuring", "impairment", "concentration risk", "segment",
         "reportable segments", "amortization of intangible",
-        "goodwill impairment", "loss contingency", "environmental",
+        "goodwill impairment", "loss contingency",
         "defined benefit", "defined contribution", "pension",
         "revenue remaining", "performance obligation",
     ],
 }
 
-# Rare GAAP tags in FINER (<=5 occurrences) — always include chapter_6_rare
-# when confidence is low or entity is unusual
+# ─── Known rare GAAP tags (≤5 appearances in FINER 1000-sample dataset) ──────
 RARE_TAGS = [
     "CumulativeEffectOfNewAccountingPrincipleInPeriodOfAdoption",
     "PublicUtilitiesRequestedRateIncreaseDecreaseAmount",
@@ -89,116 +80,246 @@ RARE_TAGS = [
     "DeferredFinanceCostsGross",
 ]
 
-# Top-16 common tags for Tier 1 Preface (pre-loaded, NOT retrieved)
-TOP_16_COMMON_TAGS_RULES = """## TOP-16 COMMON GAAP TAGS (Pre-loaded — covers ~50% of labels)
-These are the most frequent tags in FINER. Check these FIRST before retrieval rules.
+# ─── Common tag regex patterns for Early Exit routing ─────────────────────────
+# If matched, we can answer confidently from Tier-1 cache alone (no RAG needed)
+_COMMON_PATTERNS: Dict[str, List[str]] = {
+    "DebtInstrumentInterestRateStatedPercentage": [
+        r"\d+\.?\d*\s*%\s*per\s*annum",
+        r"interest\s+rate\s+of\s+\d",
+        r"bears?\s+interest\s+at\s+(?:a\s+rate\s+of\s+)?\d",
+    ],
+    "DebtInstrumentBasisSpreadOnVariableRate1": [
+        r"libor\s*\+\s*\d",
+        r"sofr\s*(?:plus|\+)\s*\d",
+        r"basis\s+points?\s+above",
+        r"spread\s+of\s+\d+\.?\d*\s*%",
+    ],
+    "DebtInstrumentFaceAmount": [
+        r"aggregate\s+principal\s+(?:amount\s+)?of\s+\$",
+        r"face\s+(?:amount|value)\s+of\s+\$",
+        r"principal\s+amount\s+of\s+\$[\d,]+\s*(?:million|billion)",
+    ],
+    "LineOfCreditFacilityMaximumBorrowingCapacity": [
+        r"\$[\d,\.]+\s*(?:million|billion)?\s*revolving\s+credit",
+        r"maximum\s+borrowing\s+capacity\s+of\s+\$",
+        r"credit\s+facility\s+of\s+\$[\d,\.]+",
+    ],
+    "AllocatedShareBasedCompensationExpense": [
+        r"stock[\-\s]based\s+compensation\s+expense\s+of\s+\$",
+        r"share[\-\s]based\s+compensation\s+expense\s+(?:of|was)\s+\$",
+    ],
+    "AmortizationOfIntangibleAssets": [
+        r"amortization\s+of\s+intangible\s+assets\s+(?:of|was|were)\s+\$",
+        r"intangible\s+assets?\s+(?:was|were)\s+amortized",
+    ],
+    "ConcentrationRiskPercentage1": [
+        r"accounted\s+for\s+\d+\.?\d*\s*%\s+of\s+(?:total\s+)?(?:revenue|net\s+sales)",
+        r"represented\s+\d+\.?\d*\s*%\s+of\s+(?:total\s+)?(?:revenue|net\s+sales)",
+    ],
+}
 
-[COMMON-DEBT] DebtInstrumentInterestRateStatedPercentage:
-  When you see: "X% per annum", "interest rate of X%", "at a rate of X%"
-  AND no benchmark (LIBOR/SOFR/prime) is mentioned → STATED RATE
-
-[COMMON-DEBT] DebtInstrumentBasisSpreadOnVariableRate1:
-  When you see: "LIBOR + X bps", "SOFR plus X%", "prime rate plus X%",
-  "spread of X%" → BASIS SPREAD (variable, benchmark-tied)
-
-[COMMON-DEBT] DebtInstrumentFaceAmount:
-  When you see: "aggregate principal of $X", "face amount of $X",
-  "principal amount of $X", "original principal of $X" → FACE AMOUNT
-
-[COMMON-DEBT] LineOfCreditFacilityMaximumBorrowingCapacity:
-  When you see: "has a $X revolving credit facility", "$X credit facility",
-  "maximum borrowing capacity of $X" → MAXIMUM BORROWING CAPACITY
-
-[COMMON-ASSET] AmortizationOfIntangibleAssets:
-  When you see: "amortization of intangible assets of $X",
-  "intangible assets were amortized by $X" → AMORTIZATION OF INTANGIBLES
-
-[COMMON-EQUITY] AllocatedShareBasedCompensationExpense:
-  When you see: "stock-based compensation expense of $X",
-  "share-based compensation expense recognized" → ALLOCATED SBC EXPENSE
-
-[COMMON-RISK] ConcentrationRiskPercentage1:
-  When you see: "accounted for X% of total revenue",
-  "represented X% of net sales" → CONCENTRATION RISK PERCENTAGE
-
-[COMMON-EQUITY] AntidilutiveSecuritiesExcludedFromComputationOfEarningsPerShareAmount:
-  When you see: "excluded from diluted EPS", "antidilutive securities" → ANTIDILUTIVE
-
-[COMMON-EQUITY] ShareBasedCompensation...GrantsInPeriod:
-  When you see: "granted X shares/units", "X RSUs/PSUs were granted" → GRANTS IN PERIOD
-
-[COMMON-MA] EquityMethodInvestmentOwnershipPercentage:
-  When you see: "owns/holds X% of [entity]", "equity method investment, X%" → OWNERSHIP %
-
-[COMMON-MA] PaymentsToAcquireBusinessesGross:
-  When you see: "paid $X to acquire", "cash consideration of $X" → PAYMENTS TO ACQUIRE
-
-[COMMON-EQUITY] ShareBasedCompensation...AwardVestingPeriod1:
-  When you see: "vest over X years", "vesting period of X years" → VESTING PERIOD
-
-[COMMON-TAX] EffectiveIncomeTaxRateContinuingOperations:
-  When you see: "effective income tax rate of X%", "effective rate was X%" → EFFECTIVE RATE
-
-[COMMON-MA] BusinessCombinationConsiderationTransferred1:
-  When you see: "total consideration of $X", "aggregate consideration of $X" → CONSIDERATION
-
-[COMMON-OPS] RestructuringCharges:
-  When you see: "restructuring charges of $X", "restructuring costs" → RESTRUCTURING
-
-[COMMON-EQUITY] ShareBasedCompensation...NumberOfSharesAuthorized:
-  When you see: "authorized X shares under the plan", "the plan allows X shares" → AUTHORIZED
-"""
+# ─── MECW thresholds (characters) ────────────────────────────────────────────
+MECW_SAFE  = 16_000   # Inject as-is
+MECW_TRIM  = 32_000   # Strip boilerplate
+MECW_CHUNK = 60_000   # Activate compression agent
 
 
-def route(context: str, question: str) -> List[str]:
+# ─── Dataclass for routing decisions ─────────────────────────────────────────
+@dataclass
+class RoutingDecision:
+    path: str                        # "EARLY_EXIT" | "FULL_RAG"
+    chapters: List[str]              # Relevant chapters for retrieval
+    compression: str                 # "none" | "trim" | "chunk"
+    char_count: int                  # len(context)
+    early_exit_tags: List[str] = field(default_factory=list)   # Matched common tags
+
+
+# ─── Public API ───────────────────────────────────────────────────────────────
+
+def route(context: str, question: str, l_max: int = MECW_SAFE) -> RoutingDecision:
     """
-    Route the input text to relevant chapters for targeted retrieval.
+    Main routing function. Returns a RoutingDecision with:
+    - path: EARLY_EXIT (skip RAG) or FULL_RAG (use retrieval)
+    - chapters: domain chapters to search in
+    - compression: what to do with long context
 
     Args:
-        context: The financial document context.
-        question: The task question.
-
-    Returns:
-        List of chapter names to search (always includes chapter_6_rare if score is low).
+        context: The raw financial document text.
+        question: The task question / entity prompt.
+        l_max: MECW threshold (default 16,000 chars). Overridden by task_config.
     """
-    text = (context + " " + str(question)).lower()
+    char_count = len(context)
+    text_lower = (context + " " + str(question)).lower()
 
-    scores = {}
-    for chapter, keywords in CHAPTER_KEYWORDS.items():
-        score = sum(1 for kw in keywords if kw in text)
-        scores[chapter] = score
+    # Step 1: Topic routing
+    chapters = _topic_route(text_lower)
 
-    # Select chapters with score > 0, sorted by relevance
-    matched = [ch for ch, sc in sorted(scores.items(), key=lambda x: -x[1]) if sc > 0]
+    # Step 2: Length classification
+    compression = _classify_length(char_count, l_max)
 
-    # Always include top chapter if nothing matched
-    if not matched:
-        matched = ["chapter_1_debt"]  # default: debt is most common in FINER (55%)
+    # Step 3: Early Exit check
+    matched_tags = _early_exit_match(context)
+    if matched_tags:
+        return RoutingDecision(
+            path="EARLY_EXIT",
+            chapters=chapters,
+            compression=compression,
+            char_count=char_count,
+            early_exit_tags=matched_tags
+        )
 
-    # Include chapter_6_rare if top score is low (uncertain routing)
-    top_score = max(scores.values()) if scores else 0
-    if top_score < 3:
-        if "chapter_6_rare" not in matched:
-            matched.append("chapter_6_rare")
+    return RoutingDecision(
+        path="FULL_RAG",
+        chapters=chapters,
+        compression=compression,
+        char_count=char_count
+    )
 
-    return matched
+
+def prepare_context(context: str, l_max: int = MECW_SAFE) -> str:
+    """
+    Apply MECW guard: return context safe for injection into the prompt.
+    Strips boilerplate for MECW_TRIM, raises NotImplementedError for CHUNK
+    (compression agent not yet implemented — falls back to truncation).
+    """
+    n = len(context)
+    if n <= l_max:
+        return context
+    elif n <= MECW_TRIM:
+        return _strip_boilerplate(context)
+    else:
+        # Chunking/summarization not yet implemented → truncate with warning
+        print(f"[MECW] WARNING: context {n} chars > {MECW_CHUNK}. Truncating to {l_max}.")
+        return context[:l_max] + "\n[... TRUNCATED BY MECW GUARD ...]"
 
 
 def is_rare_tag(tag: str) -> bool:
-    """Return True if the tag is one of the known rare tags in FINER."""
+    """Return True if this tag is in the known rare-tag list."""
     return tag in RARE_TAGS
 
 
-def extract_entity_keywords(context: str, question: str) -> str:
+def extract_entity_keywords(context: str) -> str:
     """
-    Extract numeric values and key noun phrases from context for richer RAG queries.
-    Avoids relying only on the first 500 chars (which may miss entities late in context).
+    Extract numeric anchors and capitalized term phrases from context.
+    Used to build a richer retrieval query (beyond just the first 500 chars).
     """
-    # Extract dollar amounts: $X million, $X billion, X%
-    dollar_amounts = re.findall(r'\$[\d,]+(?:\.\d+)?(?:\s*(?:million|billion|thousand))?', context)
+    dollar_amounts = re.findall(r'\$[\d,]+(?:\.\d+)?\s*(?:million|billion|thousand)?', context)
     percent_amounts = re.findall(r'\d+(?:\.\d+)?%', context)
-    # Extract capitalized financial terms (like tag candidates)
     cap_terms = re.findall(r'\b[A-Z][a-z]+(?:[A-Z][a-z]+){2,}\b', context)
-
     keywords = dollar_amounts[:5] + percent_amounts[:5] + cap_terms[:5]
-    return " | ".join(keywords) if keywords else ""
+    return " | ".join(keywords)
+
+
+# ─── Internal helpers ──────────────────────────────────────────────────────────
+
+def _topic_route(text_lower: str) -> List[str]:
+    """Return chapters sorted by keyword match score."""
+    scores = {ch: sum(1 for kw in kws if kw in text_lower)
+              for ch, kws in CHAPTER_KEYWORDS.items()}
+    matched = [ch for ch, sc in sorted(scores.items(), key=lambda x: -x[1]) if sc > 0]
+    if not matched:
+        matched = ["chapter_1_debt"]   # Default: debt is 55% of FINER
+    # Include rare-tag chapter when routing confidence is low
+    if max(scores.values(), default=0) < 3 and "chapter_6_rare" not in matched:
+        matched.append("chapter_6_rare")
+    return matched
+
+
+def _classify_length(char_count: int, l_max: int) -> str:
+    if char_count <= l_max:
+        return "none"
+    elif char_count <= MECW_TRIM:
+        return "trim"
+    return "chunk"
+
+
+def _early_exit_match(context: str) -> List[str]:
+    """Return matched common tag names if the text clearly indicates them."""
+    matched = []
+    for tag, patterns in _COMMON_PATTERNS.items():
+        for pat in patterns:
+            if re.search(pat, context, re.IGNORECASE):
+                matched.append(tag)
+                break
+    return matched
+
+
+def _strip_boilerplate(text: str) -> str:
+    """Remove common financial document boilerplate patterns."""
+    # Remove page headers/footers (common patterns)
+    text = re.sub(r'(?m)^(?:Table of Contents|F-\d+|Page \d+ of \d+)\s*$', '', text)
+    # Remove excessive whitespace
+    text = re.sub(r'\n{3,}', '\n\n', text)
+    return text.strip()
+
+
+# ─── Top-16 Common Tag Rules for Tier 1 Preface ──────────────────────────────
+
+TOP_16_COMMON_TAGS_RULES = """\
+## TOP-16 GAAP TAG RULES (Pre-loaded — covers ~50% of FINER labels)
+Apply these FIRST before checking retrieved rules.
+
+[dbt] DebtInstrumentInterestRateStatedPercentage
+  WHEN: fixed "X% per annum", "interest rate of X%", no LIBOR/SOFR reference
+  → STATED RATE
+
+[dbt] DebtInstrumentBasisSpreadOnVariableRate1
+  WHEN: "LIBOR + X bps", "SOFR plus X%", "spread of X%" (benchmark-tied)
+  → BASIS SPREAD
+
+[dbt] DebtInstrumentFaceAmount
+  WHEN: "aggregate principal of $X", "face amount of $X", "principal amount of $X"
+  → FACE AMOUNT
+
+[dbt] LineOfCreditFacilityMaximumBorrowingCapacity
+  WHEN: "has a $X revolving credit facility", "max borrowing capacity of $X"
+  → MAX BORROWING CAPACITY
+
+[ast] AmortizationOfIntangibleAssets
+  WHEN: "amortization of intangible assets of $X"
+  → AMORTIZATION OF INTANGIBLES
+
+[eq] AllocatedShareBasedCompensationExpense
+  WHEN: "stock-based compensation expense of $X", "share-based comp recognized"
+  → ALLOCATED SBC EXPENSE
+
+[risk] ConcentrationRiskPercentage1
+  WHEN: "accounted for X% of total revenue", "represented X% of net sales"
+  → CONCENTRATION RISK %
+
+[eq] AntidilutiveSecuritiesExcludedFromComputationOfEarningsPerShareAmount
+  WHEN: "excluded from diluted EPS", "antidilutive securities of X shares"
+  → ANTIDILUTIVE AMOUNT
+
+[eq] ShareBasedCompensationArrangementByShareBasedPaymentAwardEquityInstrumentsOtherThanOptionsGrantsInPeriod
+  WHEN: "granted X RSUs/PSUs/units", "X shares/units were granted"
+  → GRANTS IN PERIOD
+
+[ma] EquityMethodInvestmentOwnershipPercentage
+  WHEN: "owns/holds X% interest in [entity]", "equity method, X%"
+  → OWNERSHIP %
+
+[ma] PaymentsToAcquireBusinessesGross
+  WHEN: "paid $X to acquire", "cash consideration of $X"
+  → PAYMENTS TO ACQUIRE
+
+[eq] ShareBasedCompensationArrangementByShareBasedPaymentAwardAwardVestingPeriod1
+  WHEN: "vest over X years", "vesting period of X years/months"
+  → VESTING PERIOD
+
+[tax] EffectiveIncomeTaxRateContinuingOperations
+  WHEN: "effective income tax rate of X%", "effective rate was X%"
+  → EFFECTIVE TAX RATE
+
+[ma] BusinessCombinationConsiderationTransferred1
+  WHEN: "total consideration of $X", "aggregate consideration of $X"
+  → CONSIDERATION TRANSFERRED
+
+[ops] RestructuringCharges
+  WHEN: "restructuring charges of $X", "restructuring and related costs"
+  → RESTRUCTURING CHARGES
+
+[eq] ShareBasedCompensationArrangementByShareBasedPaymentAwardNumberOfSharesAuthorized
+  WHEN: "authorized X shares under the plan", "the plan allows for X shares"
+  → SHARES AUTHORIZED UNDER PLAN
+"""
