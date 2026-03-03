@@ -27,14 +27,24 @@ from reportlab.lib.enums import TA_JUSTIFY, TA_LEFT, TA_CENTER
 from pypdf import PdfReader, PdfWriter
 
 # ── Color Map for Slug Prefixes ──────────────────────────────────────────────
+#   Each slug prefix maps to a color that conveys its semantic category.
+#   Add new prefixes here when the Curator generates new slug types.
 SLUG_COLORS = {
-    'err':  '#C0392B',  # Red       – Common Mistakes
-    'ctx':  '#2980B9',  # Blue      – Context Clues
-    'code': '#8E44AD',  # Purple    – Code Snippets
-    'fin':  '#27AE60',  # Green     – Strategies & Insights (Financial)
-    'prob': '#D35400',  # Orange    – Problem Solving Heuristics
-    'misc': '#7F8C8D',  # Gray      – Others
+    'err':  '#C0392B',  # 🔴 Red        – Common Mistakes / Errors to Avoid
+    'ctx':  '#2980B9',  # 🔵 Blue       – Context Clues & Indicators
+    'code': '#8E44AD',  # 🟣 Purple     – Code Snippets & Templates
+    'ph':   '#E67E22',  # 🟠 Orange     – Problem-solving Heuristics
+    'misc': '#7F8C8D',  # ⚪ Gray       – Others / Uncategorized
+    'fin':  '#27AE60',  # 🟢 Green      – Financial Strategies & Insights
+    'prob': '#D35400',  # 🟤 Burnt Org. – Legacy Problem category (alias of ph)
+    'dbt':  '#1ABC9C',  # 🌊 Teal       – Debt-related rules
+    'eqt':  '#2ECC71',  # 💚 Emerald    – Equity-related rules
+    'acq':  '#F39C12',  # 🌟 Gold       – M&A / Acquisition rules
+    'tax':  '#9B59B6',  # 💜 Amethyst   – Tax-related rules
+    'rev':  '#3498DB',  # 💙 Sky Blue   – Revenue / Concentration rules
 }
+DEFAULT_SLUG_COLOR = '#34495E'  # Dark slate – fallback for unknown prefixes
+
 STATS_COLOR = '#6C3483'   # Dark purple for helpful/harmful stats
 CONTENT_COLOR = '#2C3E50' # Dark slate for content text
 
@@ -42,6 +52,8 @@ CONTENT_COLOR = '#2C3E50' # Dark slate for content text
 PLAYBOOK_LINE_RE = re.compile(
     r'\[([a-z]+)-(\d+)\]\s*(helpful=\d+\s*harmful=\d+)\s*::\s*(.*)', re.IGNORECASE
 )
+# Regex for inline IDs: [slug-XXXXX] scattered in text
+INLINE_ID_RE = re.compile(r'\[([a-zA-Z]+)-([a-zA-Z0-9-]+)\]')
 # Regex for CamelCase XBRL/financial terms (e.g. PaymentsToAcquireBusinessesGross)
 # Matches words starting uppercase, containing at least 2 uppercase letters, min 8 chars
 CAMELCASE_RE = re.compile(r'\b([A-Z][a-z]+(?:[A-Z][a-zA-Z0-9]*)+)\b')
@@ -94,6 +106,14 @@ def _highlight_content(text):
     text = SOLUTION_KEYWORDS_RE.sub(
         rf'<font color="{SOLUTION_KW_COLOR}"><b>\1</b></font>', text
     )
+    
+    # 4. Highlight inline IDs like [err-00003] with semantic colors
+    def colorize_inline_id(match):
+        slug = match.group(1).lower()
+        id_color = SLUG_COLORS.get(slug, DEFAULT_SLUG_COLOR)
+        return f'<font color="{id_color}"><b>{match.group(0)}</b></font>'
+    
+    text = INLINE_ID_RE.sub(colorize_inline_id, text)
     
     return text
 
@@ -226,6 +246,9 @@ def parse_markdown_to_flowables(markdown_text, styles):
             text = line.replace("<", "&lt;").replace(">", "&gt;")
             text = re.sub(r'\*\*(.*?)\*\*', r'<b>\1</b>', text)
             text = re.sub(r'\*(.*?)\*', r'<i>\1</i>', text)
+            
+            # Apply highlighting (CamelCase, Keywords, Inline IDs)
+            text = _highlight_content(text)
             
             p = Paragraph(text, normal_style)
             flowables.append(p)
