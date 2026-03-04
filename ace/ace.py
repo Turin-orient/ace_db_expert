@@ -26,6 +26,13 @@ try:
 except ImportError:
     PLAYBOOK_STORE_AVAILABLE = False
 
+# Optional SemanticMerger for Phase 6 cluster merging
+try:
+    from semantic_merger import SemanticMerger
+    SEMANTIC_MERGER_AVAILABLE = True
+except ImportError:
+    SEMANTIC_MERGER_AVAILABLE = False
+
 
 class ACE:
     """
@@ -125,6 +132,43 @@ class ACE:
             self.playbook_store = None
 
             print("[ACE] Flat-text mode (RAG disabled)")
+
+        # ── Phase 6: Survival Scoring & Semantic Merging Config ───────────
+        self.prune_frequency = 50       # Auto-prune every N samples
+        self.prune_threshold = 3        # Min harmful count to trigger prune
+        self.merge_frequency = 100      # Semantic merge every N samples
+        self.merge_similarity = 0.88    # Cosine similarity threshold for clustering
+        self.merge_rule_threshold = 80  # Min total rules before merging kicks in
+
+        if SEMANTIC_MERGER_AVAILABLE and self.use_rag:
+            self.semantic_merger = SemanticMerger(
+                similarity_threshold=self.merge_similarity,
+                min_cluster_size=3,
+                max_cluster_size=5,
+            )
+            print(f"[ACE] Phase 6 SemanticMerger initialized (threshold={self.merge_similarity})")
+        else:
+            self.semantic_merger = None
+
+    def _infer_section_from_id(self, rule_id: str) -> str:
+        """
+        Reverse-map a rule ID prefix (e.g., 'cm-00005') back to its section name.
+        
+        Uses the inverse of SECTION_SLUGS from playbook_store.py.
+        Falls back to 'others' if prefix is unknown.
+        """
+        # Reverse mapping: slug → section
+        SLUG_TO_SECTION = {
+            "si": "strategies_and_insights",
+            "fc": "formulas_and_calculations",
+            "cst": "code_snippets_and_templates",
+            "cm": "common_mistakes_to_avoid",
+            "psh": "problem_solving_heuristics",
+            "ctx": "context_clues_and_indicators",
+            "oth": "others",
+        }
+        prefix = rule_id.split("-")[0] if "-" in rule_id else ""
+        return SLUG_TO_SECTION.get(prefix, "others")
     
     def _initialize_empty_playbook(self) -> str:
         """Initialize an empty playbook with standard sections."""
@@ -558,11 +602,27 @@ class ACE:
                     log_dir=log_dir
                 )
                 
-                # Update bullet counts
+                # Update bullet counts (flat-text playbook)
                 if bullet_tags:
                     self.playbook = update_bullet_counts(
                         self.playbook, bullet_tags
                     )
+                    # ── Phase 6: Wire bullet_tags → ChromaDB survival scores ──
+                    if self.playbook_store:
+                        for bt in bullet_tags:
+                            tag_id = bt.get("id", "")
+                            tag_label = bt.get("tag", "neutral")
+                            if tag_id:
+                                # Infer section from tag prefix (e.g. "err" → common_mistakes_to_avoid)
+                                section = self._infer_section_from_id(tag_id)
+                                if tag_label == "helpful":
+                                    self.playbook_store.update_counts(
+                                        tag_id, section, delta_helpful=1
+                                    )
+                                elif tag_label == "harmful":
+                                    self.playbook_store.update_counts(
+                                        tag_id, section, delta_harmful=1
+                                    )
                 
                 # Regenerate with reflection
                 gen_response, bullet_ids, _ = self.generator.generate(
@@ -603,11 +663,26 @@ class ACE:
                 log_dir=log_dir
             )
             
-            # Update bullet counts
+            # Update bullet counts (flat-text playbook)
             if bullet_tags:
                 self.playbook = update_bullet_counts(
                     self.playbook, bullet_tags
                 )
+                # ── Phase 6: Wire bullet_tags → ChromaDB survival scores ──
+                if self.playbook_store:
+                    for bt in bullet_tags:
+                        tag_id = bt.get("id", "")
+                        tag_label = bt.get("tag", "neutral")
+                        if tag_id:
+                            section = self._infer_section_from_id(tag_id)
+                            if tag_label == "helpful":
+                                self.playbook_store.update_counts(
+                                    tag_id, section, delta_helpful=1
+                                )
+                            elif tag_label == "harmful":
+                                self.playbook_store.update_counts(
+                                    tag_id, section, delta_harmful=1
+                                )
             
             # Log with reflection
             log_bullet_usage(usage_log_path, epoch, step, task_dict, bullet_ids,
@@ -645,6 +720,31 @@ class ACE:
                     threshold=self.bulletpoint_analyzer_threshold,
                     merge=True
                 )
+
+            # ── Phase 6: Auto-Prune toxic rules ──────────────────────────
+            if self.playbook_store and step % self.prune_frequency == 0:
+                print(f"\n🗑️ [Phase6] Running Auto-Prune at step {step}...")
+                pruned = self.playbook_store.auto_prune(
+                    harmful_threshold=self.prune_threshold
+                )
+                if pruned:
+                    # Sync flat-text playbook with store TOC
+                    self.playbook = self.playbook_store.get_toc()
+
+            # ── Phase 6: Semantic Merge (de-duplication) ─────────────────
+            if (self.semantic_merger and self.playbook_store
+                    and step % self.merge_frequency == 0):
+                print(f"\n🔗 [Phase6] Running Semantic Merger at step {step}...")
+                merge_summary = self.semantic_merger.run(
+                    playbook_store=self.playbook_store,
+                    llm_client=self.curator_client,
+                    model=self.curator.model,
+                    api_provider=self.generator.api_provider,
+                    rule_count_threshold=self.merge_rule_threshold,
+                )
+                if not merge_summary.get("skipped"):
+                    # Sync flat-text playbook with store TOC
+                    self.playbook = self.playbook_store.get_toc()
         
         # STEP 4: Post-curator generation
         gen_response, _, _ = self.generator.generate(

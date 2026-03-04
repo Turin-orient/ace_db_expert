@@ -195,6 +195,9 @@ class Curator:
         """
         Extract and validate operations from curator response.
         
+        Phase 6: UPDATE operations are FORBIDDEN. They are auto-converted to
+        DELETE + ADD pairs to enforce append-only constraint.
+        
         Args:
             response: The curator's response
             
@@ -225,7 +228,8 @@ class Curator:
         if not isinstance(operations_info["operations"], list):
             raise ValueError("'operations' field must be a list")
         
-        # Validate operations structure
+        # ── Phase 6: Filter and transform operations ──────────────────────
+        filtered_ops = []
         for i, op in enumerate(operations_info["operations"]):
             if not isinstance(op, dict):
                 raise ValueError(f"Operation {i} must be a dictionary")
@@ -235,9 +239,30 @@ class Curator:
             
             op_type = op["type"]
             
-            # ADD, DELETE, MERGE, UPDATE are all supported via PlaybookStore
-            if op_type not in ["ADD", "UPDATE", "MERGE", "DELETE", "CREATE_META"]:
-                print(f"Warning: Operation type '{op_type}' may not be fully supported")
+            # Phase 6: Convert UPDATE → DELETE + ADD (append-only enforcement)
+            if op_type == "UPDATE":
+                print(f"  ⚠️ [Phase6] Converting UPDATE → DELETE + ADD for {op.get('rule_id', '?')}")
+                # DELETE the old rule
+                if op.get("rule_id") and op.get("section"):
+                    filtered_ops.append({
+                        "type": "DELETE",
+                        "section": op["section"],
+                        "rule_id": op["rule_id"],
+                        "reason": f"Phase6 auto-converted from UPDATE: {op.get('reason', 'rule needs correction')}"
+                    })
+                # ADD the corrected version
+                if op.get("new_content") and op.get("section"):
+                    filtered_ops.append({
+                        "type": "ADD",
+                        "section": op["section"],
+                        "content": op["new_content"]
+                    })
+                continue
+            
+            # Validate supported types
+            if op_type not in ["ADD", "DELETE", "MERGE", "CREATE_META"]:
+                print(f"  ⚠️ [Phase6] Unsupported operation type '{op_type}' — skipping")
+                continue
             
             # Validate ADD operation structure
             if op_type == "ADD":
@@ -245,5 +270,8 @@ class Curator:
                 missing_fields = required_fields - set(op.keys())
                 if missing_fields:
                     raise ValueError(f"ADD operation {i} missing fields: {list(missing_fields)}")
+            
+            filtered_ops.append(op)
         
+        operations_info["operations"] = filtered_ops
         return operations_info

@@ -219,6 +219,116 @@ class PlaybookStore:
                     print(f"[PlaybookStore] Count update error: {e}")
 
     # ──────────────────────────────────────────────────────────────────────────
+    # SURVIVAL SCORING — Phase 6
+    # ──────────────────────────────────────────────────────────────────────────
+
+    def auto_prune(self, harmful_threshold: int = 3) -> List[Dict]:
+        """
+        Scan all collections and remove rules where:
+          harmful > harmful_threshold AND harmful > helpful
+        
+        Returns:
+            List of dicts describing pruned rules: [{id, section, helpful, harmful}]
+        """
+        pruned = []
+        if not CHROMADB_AVAILABLE:
+            return pruned
+
+        for section, col in self._collections.items():
+            if not col or col.count() == 0:
+                continue
+            try:
+                # Fetch ALL rules in this section
+                all_data = col.get(include=["metadatas"])
+                if not all_data or not all_data["ids"]:
+                    continue
+
+                for rule_id, meta in zip(all_data["ids"], all_data["metadatas"]):
+                    helpful = meta.get("helpful", 0)
+                    harmful = meta.get("harmful", 0)
+
+                    if harmful > harmful_threshold and harmful > helpful:
+                        # PRUNE this rule
+                        self.delete(rule_id, section)
+                        pruned.append({
+                            "id": rule_id, "section": section,
+                            "helpful": helpful, "harmful": harmful
+                        })
+                        print(f"  🗑️ [AutoPrune] Removed {rule_id} "
+                              f"(helpful={helpful}, harmful={harmful})")
+            except Exception as e:
+                print(f"[PlaybookStore] AutoPrune error in {section}: {e}")
+
+        if pruned:
+            print(f"  [AutoPrune] Total pruned: {len(pruned)} toxic rules")
+        else:
+            print(f"  [AutoPrune] No toxic rules found (threshold={harmful_threshold})")
+        return pruned
+
+    def get_all_rules_with_scores(self, section: Optional[str] = None) -> List[Dict]:
+        """
+        Return all rules with their helpful/harmful metadata.
+        Useful for reporting and debugging score distributions.
+        """
+        results = []
+        sections_to_scan = [_normalize_section(section)] if section else ALL_SECTIONS
+
+        if CHROMADB_AVAILABLE:
+            for sec in sections_to_scan:
+                col = self._collections.get(sec)
+                if not col or col.count() == 0:
+                    continue
+                try:
+                    all_data = col.get(include=["documents", "metadatas"])
+                    for rule_id, doc, meta in zip(
+                        all_data["ids"], all_data["documents"], all_data["metadatas"]
+                    ):
+                        results.append({
+                            "id": rule_id,
+                            "section": sec,
+                            "content": doc[:120],  # truncated for display
+                            "helpful": meta.get("helpful", 0),
+                            "harmful": meta.get("harmful", 0),
+                        })
+                except Exception as e:
+                    print(f"[PlaybookStore] Score scan error in {sec}: {e}")
+
+        return results
+
+    def get_all_embeddings(self, section: Optional[str] = None) -> List[Dict]:
+        """
+        Return all rules with their embeddings for clustering.
+        Used by SemanticMerger.
+        """
+        results = []
+        sections_to_scan = [_normalize_section(section)] if section else ALL_SECTIONS
+
+        if CHROMADB_AVAILABLE:
+            for sec in sections_to_scan:
+                col = self._collections.get(sec)
+                if not col or col.count() == 0:
+                    continue
+                try:
+                    all_data = col.get(include=["documents", "metadatas", "embeddings"])
+                    if all_data and all_data.get("embeddings"):
+                        for rule_id, doc, meta, emb in zip(
+                            all_data["ids"], all_data["documents"],
+                            all_data["metadatas"], all_data["embeddings"]
+                        ):
+                            results.append({
+                                "id": rule_id,
+                                "section": sec,
+                                "content": doc,
+                                "embedding": emb,
+                                "helpful": meta.get("helpful", 0),
+                                "harmful": meta.get("harmful", 0),
+                            })
+                except Exception as e:
+                    print(f"[PlaybookStore] Embedding fetch error in {sec}: {e}")
+
+        return results
+
+    # ──────────────────────────────────────────────────────────────────────────
     # READ OPERATIONS
     # ──────────────────────────────────────────────────────────────────────────
 

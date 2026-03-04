@@ -97,6 +97,13 @@ def main():
     # Log Directory
     BATCH_LOG_DIR = f"logs/{PHASE_NAME}_{DATASET_NAME}"
     
+    # --- PHASE 6: SURVIVAL SCORING & SEMANTIC MERGING ---
+    PRUNE_FREQUENCY = 50         # Auto-prune every N samples
+    PRUNE_THRESHOLD = 3          # Min harmful count before a rule gets pruned
+    MERGE_FREQUENCY = 100        # Semantic merge every N samples
+    MERGE_SIMILARITY = 0.88      # Cosine similarity threshold for clustering
+    MERGE_RULE_THRESHOLD = 80    # Min total rules before merging kicks in
+    
     print("\n" + "="*80)
     print("🚀 ACE SMART BATCH RUNNER")
     print("="*80)
@@ -118,8 +125,8 @@ def main():
             raw_data.append(json.loads(line))
     
     processed_data = processor.process_task_data(raw_data)
-    # --- Run 20 samples for the FinNER Codex v2 pipeline test ---
-    TARGET_BATCH_SIZE = 20
+    # --- Run 500 samples for the FinNER Codex v2 pipeline test ---
+    TARGET_BATCH_SIZE = 500
     START_IDX = 0
     batch_samples = processed_data[START_IDX : START_IDX + TARGET_BATCH_SIZE]
     
